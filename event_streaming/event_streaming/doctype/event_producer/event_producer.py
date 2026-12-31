@@ -442,11 +442,15 @@ def sync_dependencies(document, producer_site):
 	def sync_child_table_dependencies(doc, table_fields, producer_site):
 		for df in table_fields:
 			child_table = doc.get(df.fieldname)
+			link_fields = frappe.get_meta(df.options).get_link_fields()
 			for entry in child_table:
-				child_doc = producer_site.get_doc(entry.doctype, entry.name)
+				try:
+					child_doc = producer_site.get_doc(entry.doctype, entry.name)
+				except Exception:
+					child_doc = entry.as_dict()
 				if child_doc:
 					child_doc = frappe._dict(child_doc)
-					set_dependencies(child_doc, frappe.get_meta(entry.doctype).get_link_fields(), producer_site)
+					set_dependencies(child_doc, link_fields, producer_site)
 
 	def sync_link_dependencies(doc, link_fields, producer_site):
 		set_dependencies(doc, link_fields, producer_site)
