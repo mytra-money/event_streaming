@@ -353,8 +353,9 @@ def update_row_removed(local_doc, removed):
 		for row in rownames:
 			table_rows = local_doc.get(tablename)
 			child_table_row = get_child_table_row(table_rows, row)
-			table_rows.remove(child_table_row)
-			local_doc.set(tablename, table_rows)
+			if child_table_row:
+				table_rows.remove(child_table_row)
+				local_doc.set(tablename, table_rows)
 	return local_doc
 
 
@@ -442,28 +443,36 @@ def sync_dependencies(document, producer_site):
 	def sync_child_table_dependencies(doc, table_fields, producer_site):
 		for df in table_fields:
 			child_table = doc.get(df.fieldname)
+			link_fields = frappe.get_meta(df.options).get_link_fields()
 			for entry in child_table:
 				try:
 					child_doc = producer_site.get_doc(entry.doctype, entry.name)
 				except Exception as e:
-					details = str(e)
+					res = None
 					try:
 						res = producer_site.session.get(
 							f"{producer_site.url}/api/resource/{entry.doctype}/{entry.name}",
 							verify=producer_site.verify,
 							headers=producer_site.headers,
 						)
-						details = f"HTTP {res.status_code}: {res.text}"
 					except Exception as diag_err:
-						details = f"{e} (raw request error: {diag_err})"
-					raise RuntimeError(
-						f"Failed fetching child doc '{entry.doctype}' / '{entry.name}' "
-						f"(parent: '{doc.doctype}' / '{doc.name}', field: '{df.fieldname}') "
-						f"from {producer_site.url} — {details}"
-					) from e
+						raise RuntimeError(
+							f"Failed fetching child doc '{entry.doctype}' / '{entry.name}' "
+							f"(parent: '{doc.doctype}' / '{doc.name}', field: '{df.fieldname}') "
+							f"from {producer_site.url} — {e} (raw request error: {diag_err})"
+						) from e
+
+					if res.status_code == 404:
+						child_doc = entry.as_dict()
+					else:
+						raise RuntimeError(
+							f"Failed fetching child doc '{entry.doctype}' / '{entry.name}' "
+							f"(parent: '{doc.doctype}' / '{doc.name}', field: '{df.fieldname}') "
+							f"from {producer_site.url} — HTTP {res.status_code}: {res.text}"
+						) from e
 				if child_doc:
 					child_doc = frappe._dict(child_doc)
-					set_dependencies(child_doc, frappe.get_meta(entry.doctype).get_link_fields(), producer_site)
+					set_dependencies(child_doc, link_fields, producer_site)
 
 	def sync_link_dependencies(doc, link_fields, producer_site):
 		set_dependencies(doc, link_fields, producer_site)
