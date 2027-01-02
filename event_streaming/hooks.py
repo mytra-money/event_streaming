@@ -107,7 +107,8 @@ doc_events = {
         "after_insert": "event_streaming.event_streaming.doctype.event_update_log.event_update_log.notify_consumers",
         "on_update": "event_streaming.event_streaming.doctype.event_update_log.event_update_log.notify_consumers",
         "on_cancel": "event_streaming.event_streaming.doctype.event_update_log.event_update_log.notify_consumers",
-        "on_trash": "event_streaming.event_streaming.doctype.event_update_log.event_update_log.notify_consumers"
+        "on_trash": "event_streaming.event_streaming.doctype.event_update_log.event_update_log.notify_consumers",
+        "after_rename": "event_streaming.event_streaming.doctype.event_update_log.event_update_log.notify_consumers"
     }
 }
 

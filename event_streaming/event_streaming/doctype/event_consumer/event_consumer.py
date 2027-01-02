@@ -180,13 +180,20 @@ def has_consumer_access(consumer, update_log):
 		consumer = frappe.get_doc("Event Consumer", consumer)
 
 	if not frappe.db.exists(update_log.ref_doctype, update_log.docname):
-		# Delete Log
+		# Delete Log or intermediate Rename Log in a rename chain
+		lookup_docname = update_log.docname
+		if update_log.update_type == "Rename" and update_log.data:
+			rename_data = (
+				frappe.parse_json(update_log.data) if isinstance(update_log.data, str) else update_log.data
+			)
+			lookup_docname = (rename_data or {}).get("old") or update_log.docname
+
 		# Check if the last Update Log of this document was read by this consumer
 		last_update_log = frappe.get_all(
 			"Event Update Log",
 			filters={
 				"ref_doctype": update_log.ref_doctype,
-				"docname": update_log.docname,
+				"docname": lookup_docname,
 				"creation": ["<", update_log.creation],
 			},
 			order_by="creation desc",

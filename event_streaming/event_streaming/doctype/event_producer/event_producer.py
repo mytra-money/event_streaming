@@ -277,6 +277,8 @@ def sync(update, producer_site, event_producer, in_retry=False):
 			set_insert(update, producer_site, event_producer.name)
 		if update.update_type == "Update":
 			set_update(update, producer_site)
+		if update.update_type == "Rename":
+			set_rename(update)
 		if update.update_type == "Delete":
 			set_delete(update)
 		if in_retry:
@@ -385,6 +387,48 @@ def update_row_added(local_doc, added):
 			child_doc.parenttype = local_doc.doctype
 			child_doc.insert(set_name=child_doc.name)
 	return local_doc
+
+
+def set_rename(update):
+	"""Sync rename type update"""
+	data = frappe._dict(update.data or {})
+	old_name = data.get("old")
+	new_name = data.get("new") or update.docname
+	merge = bool(data.get("merge"))
+
+	if not old_name or not new_name or old_name == new_name:
+		return
+
+	if not update.use_same_name:
+		local_name = frappe.db.get_value(update.ref_doctype, {"remote_docname": old_name}, "name")
+		if local_name:
+			frappe.db.set_value(update.ref_doctype, local_name, "remote_docname", new_name)
+		return
+
+	if not frappe.db.exists(update.ref_doctype, old_name):
+		return
+
+	if merge and not frappe.db.exists(update.ref_doctype, new_name):
+		merge = False
+
+	if not merge and frappe.db.exists(update.ref_doctype, new_name):
+		return
+
+	prev_in_event_sync = frappe.flags.in_event_sync
+	prev_in_sync = frappe.flags.in_sync
+	frappe.flags.in_event_sync = True
+	frappe.flags.in_sync = True
+	try:
+		frappe.rename_doc(
+			update.ref_doctype,
+			old_name,
+			new_name,
+			force=True,
+			merge=merge,
+		)
+	finally:
+		frappe.flags.in_event_sync = prev_in_event_sync
+		frappe.flags.in_sync = prev_in_sync
 
 
 def set_delete(update):

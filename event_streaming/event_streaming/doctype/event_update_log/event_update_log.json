@@ -17,7 +17,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Update Type",
-   "options": "Create\nUpdate\nDelete",
+   "options": "Create\nUpdate\nDelete\nRename",
    "read_only": 1
   },
   {

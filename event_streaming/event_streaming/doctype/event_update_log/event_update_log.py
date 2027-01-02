@@ -21,10 +21,10 @@ class EventUpdateLog(Document):
 			)
 
 
-def notify_consumers(doc, event):
+def notify_consumers(doc, event, old=None, new=None, merge=False):
 	"""called via hooks"""
 	# make event update log for doctypes having event consumers
-	if frappe.flags.in_install or frappe.flags.in_migrate:
+	if frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_event_sync:
 		return
 
 	consumers = check_doctype_has_consumers(doc.doctype)
@@ -33,6 +33,14 @@ def notify_consumers(doc, event):
 			doc.flags.event_update_log = make_event_update_log(doc, update_type="Create")
 		elif event == "on_trash":
 			make_event_update_log(doc, update_type="Delete")
+		elif event == "after_rename":
+			new_name = new or doc.name
+			if old and new_name and old != new_name:
+				make_event_update_log(
+					doc,
+					update_type="Rename",
+					data={"old": old, "new": new_name, "merge": bool(merge)},
+				)
 		else:
 			# on_update
 			# called after saving
@@ -96,9 +104,11 @@ def get_update(old, new, for_child=False):
 	return None
 
 
-def make_event_update_log(doc, update_type):
+def make_event_update_log(doc, update_type, data=None):
 	"""Save update info for doctypes that have event consumers"""
-	if update_type != "Delete":
+	if update_type == "Rename":
+		data = frappe.as_json(data)
+	elif update_type != "Delete":
 		# diff for update type, doc for create type
 		data = frappe.as_json(doc) if not doc.get("diff") else frappe.as_json(doc.diff)
 	else:
@@ -168,11 +178,16 @@ def is_consumer_uptodate(update_log, consumer):
 		# consumer is obviously up to date
 		return True
 
+	lookup_docname = update_log.docname
+	if update_log.update_type == "Rename" and update_log.data:
+		rename_data = frappe.parse_json(update_log.data) if isinstance(update_log.data, str) else update_log.data
+		lookup_docname = (rename_data or {}).get("old") or update_log.docname
+
 	prev_logs = frappe.get_all(
 		"Event Update Log",
 		filters={
 			"ref_doctype": update_log.ref_doctype,
-			"docname": update_log.docname,
+			"docname": lookup_docname,
 			"creation": ["<", update_log.creation],
 		},
 		order_by="creation desc",
@@ -250,7 +265,39 @@ def get_unread_update_logs(consumer_name, dt, dn):
 		order_by="creation",
 	)
 
-	return logs
+	# Follow rename chains backward so unread logs under previous names are included
+	seen_docnames = {dn}
+	all_logs = list(logs)
+	queue = [dn]
+	while queue:
+		current_dn = queue.pop(0)
+		rename_logs = [
+			l for l in all_logs if l.docname == current_dn and l.update_type == "Rename" and l.data
+		]
+		for rl in rename_logs:
+			rename_data = frappe.parse_json(rl.data) if isinstance(rl.data, str) else rl.data
+			old_dn = (rename_data or {}).get("old")
+			if old_dn and old_dn not in seen_docnames:
+				seen_docnames.add(old_dn)
+				old_logs = frappe.get_all(
+					"Event Update Log",
+					fields=["update_type", "ref_doctype", "docname", "data", "name", "creation"],
+					filters={
+						"ref_doctype": dt,
+						"docname": old_dn,
+						"name": ["not in", already_consumed],
+					},
+					order_by="creation",
+				)
+				existing_names = {l.name for l in all_logs}
+				for ol in old_logs:
+					if ol.name not in existing_names:
+						all_logs.append(ol)
+						existing_names.add(ol.name)
+				queue.append(old_dn)
+
+	all_logs.sort(key=lambda l: l.creation)
+	return all_logs
 
 
 @frappe.whitelist()
@@ -285,13 +332,35 @@ def get_update_logs_for_consumer(event_consumer, doctypes, last_update):
 
 		if not is_consumer_uptodate(d, consumer):
 			to_update_history.append((d.ref_doctype, d.docname))
-			# get_unread_update_logs will have the current log
-			old_logs = get_unread_update_logs(consumer.name, d.ref_doctype, d.docname)
-			if old_logs:
-				old_logs.reverse()
-				result.extend(old_logs)
+			# get_unread_update_logs will have the current log (or prior logs across rename chains)
+			if d.update_type == "Rename" and d.data:
+				rename_data = frappe.parse_json(d.data) if isinstance(d.data, str) else d.data
+				old_dn = (rename_data or {}).get("old")
+				old_logs = get_unread_update_logs(consumer.name, d.ref_doctype, old_dn) if old_dn else []
+				if old_logs:
+					for ol in old_logs:
+						to_update_history.append((ol.ref_doctype, ol.docname))
+					old_logs.reverse()
+					result.append(d)
+					result.extend(old_logs)
+				else:
+					result.append(d)
+			else:
+				old_logs = get_unread_update_logs(consumer.name, d.ref_doctype, d.docname)
+				if old_logs:
+					old_logs.reverse()
+					result.extend(old_logs)
 		else:
 			result.append(d)
+
+	# Deduplicate while preserving order
+	seen_logs = set()
+	unique_result = []
+	for d in result:
+		if d.name not in seen_logs:
+			seen_logs.add(d.name)
+			unique_result.append(d)
+	result = unique_result
 
 	for d in result:
 		mark_consumer_read(update_log_name=d.name, consumer_name=consumer.name)
