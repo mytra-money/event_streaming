@@ -402,7 +402,17 @@ def set_rename(update):
 	if not update.use_same_name:
 		local_name = frappe.db.get_value(update.ref_doctype, {"remote_docname": old_name}, "name")
 		if local_name:
-			frappe.db.set_value(update.ref_doctype, local_name, "remote_docname", new_name)
+			prev_in_event_sync = frappe.flags.in_event_sync
+			prev_in_sync = frappe.flags.in_sync
+			frappe.flags.in_event_sync = True
+			frappe.flags.in_sync = True
+			try:
+				local_doc = frappe.get_doc(update.ref_doctype, local_name)
+				local_doc.remote_docname = new_name
+				local_doc.save(ignore_permissions=True)
+			finally:
+				frappe.flags.in_event_sync = prev_in_event_sync
+				frappe.flags.in_sync = prev_in_sync
 		return
 
 	if not frappe.db.exists(update.ref_doctype, old_name):
